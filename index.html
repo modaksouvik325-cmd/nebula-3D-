@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Hand Nebula</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000000; font-family: sans-serif; }
+        #videoElement {
+            position: absolute; bottom: 15px; right: 15px;
+            width: 180px; height: auto; border: 1px solid #333;
+            border-radius: 8px; z-index: 10; transform: scaleX(-1);
+        }
+        #instructions {
+            position: absolute; top: 15px; left: 15px; color: #aaa;
+            background: rgba(0,0,0,0.7); padding: 12px; border-radius: 6px; pointer-events: none;
+            font-size: 13px;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+    <div id="instructions">
+        ✌️ Peace Sign: Ruby Heart<br>
+        ✊ Fist: Black Hole (Vortex)<br>
+        🤏 Pinch Index & Thumb: Control Size
+    </div>
+    <video id="videoElement" autoplay></video>
+
+    <script>
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 80;
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // --- THE NEBULA ARCHITECTURE ---
+        const particleCount = 18000;
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(particleCount * 3);
+        const colors = new Float32Array(particleCount * 3);
+        const sizes = new Float32Array(particleCount); // Each cloud gets its own size
+
+        const sphereTargets = new Float32Array(particleCount * 3);
+        const blackHoleTargets = new Float32Array(particleCount * 3);
+        const heartTargets = new Float32Array(particleCount * 3);
+
+        const neb_Cyan = new THREE.Color(0x00ffff); // Gas
+        const neb_Gold = new THREE.Color(0xffaa00); // Protostars
+        const neb_Red  = new THREE.Color(0xff2200); // Hydrogen
+
+        // Generate the texture on the fly (a soft blur)
+        function generateNebulaSprite() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 32;
+            const context = canvas.getContext('2d');
+            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,0.7)'); // Center glow
+            gradient.addColorStop(0.5, 'rgba(255,255,255,0.2)'); // Soft edge
+            gradient.addColorStop(1, 'rgba(0,0,0,0.0)'); // Pure Alpha
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, 32, 32);
+            const texture = new THREE.Texture(canvas);
+            texture.needsUpdate = true;
+            return texture;
+        }
+
+        for (let i = 0; i < particleCount; i++) {
+            // Initial Positions (Random Spread)
+            positions[i*3] = (Math.random()-0.5)*150;
+            positions[i*3+1] = (Math.random()-0.5)*150;
+            positions[i*3+2] = (Math.random()-0.5)*150;
+
+            // Define Nebula Color Mix (Gaseous blend)
+            const r = Math.random();
+            let chosenColor;
+            if (r < 0.6) chosenColor = neb_Cyan; // mostly cyan gas
+            else if (r < 0.9) chosenColor = neb_Gold; // some gold clusters
+            else chosenColor = neb_Red; // rare red emissions
+            colors[i*3] = chosenColor.r; colors[i*3+1] = chosenColor.g; colors[i*3+2] = chosenColor.b;
+
+            // Generate "Cloud Sizes"
+            sizes[i] = 1.0 + Math.random() * 3.5;
+
+            // 1. Sphere (The default "Nursery" Nebula)
+            const phi = Math.acos(-1 + (2 * i) / particleCount);
+            const theta = Math.sqrt(particleCount * Math.PI) * phi;
+            sphereTargets[i*3] = 30 * Math.cos(theta) * Math.sin(phi);
+            sphereTargets[i*3+1] = 30 * Math.sin(theta) * Math.sin(phi);
+            sphereTargets[i*3+2] = 30 * Math.cos(phi);
+
+            // 2. Black Hole (Dense Vortex with empty center)
+            const angle = Math.random() * Math.PI * 2;
+            const dist = 5 + Math.random() * 35; // Sinks to center
+            const pullY = (Math.random() - 0.5) * (15 / dist);
+            blackHoleTargets[i*3] = Math.cos(angle) * dist;
+            blackHoleTargets[i*3+1] = Math.sin(angle) * dist;
+            blackHoleTargets[i*3+2] = pullY;
+
+            // 3. Heart
+            const t = Math.random() * Math.PI * 2;
+            heartTargets[i*3] = 2.0 * (16 * Math.pow(Math.sin(t), 3));
+            heartTargets[i*3+1] = 2.0 * (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+            heartTargets[i*3+2] = (Math.random() - 0.5) * 12;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+        // --- SHADERMATERIAL IS KEY FOR REALISM ---
+        const nebulaMaterial = new THREE.ShaderMaterial({
+            uniforms: {
+                pointTexture: { value: generateNebulaSprite() }
+            },
+            vertexShader: `
+                attribute float size;
+                varying vec3 vColor;
+                varying float vAlpha;
+                void main() {
+                    vColor = color;
+                    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                    gl_PointSize = size * (300.0 / -mvPosition.z);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                uniform sampler2D pointTexture;
+                varying vec3 vColor;
+                void main() {
+                    gl_FragColor = vec4(vColor, 1.0);
+                    gl_FragColor = gl_FragColor * texture2D(pointTexture, gl_PointCoord);
+                }
+            `,
+            blending: THREE.AdditiveBlending, // Key for glowing overlap
+            depthTest: false, // Critical for soft transparency
+            transparent: true,
+            vertexColors: true
+        });
+
+        const particles = new THREE.Points(geometry, nebulaMaterial);
+        scene.add(particles);
+
+        let currentTarget = sphereTargets;
+        let expansionFactor = 1.0;
+        let lerpSpeed = 0.05;
+
+        // --- HAND TRACKING (Identical Logic) ---
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6 });
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const l = results.multiHandLandmarks[0];
+                const isIndexDown = l[8].y > l[6].y;
+                const isMiddleDown = l[12].y > l[10].y;
+                const isRingDown = l[16].y > l[14].y;
+
+                if (isIndexDown && isMiddleDown && isRingDown) currentTarget = blackHoleTargets;
+                else if (!isIndexDown && !isMiddleDown && isRingDown) currentTarget = heartTargets;
+                else currentTarget = sphereTargets;
+
+                const pinch = Math.hypot(l[4].x - l[8].x, l[4].y - l[8].y);
+                expansionFactor = 0.5 + (pinch * 10);
+            }
+        });
+
+        const cam = new Camera(document.getElementById('videoElement'), {
+            onFrame: async () => { await hands.send({image: document.getElementById('videoElement')}); },
+            width: 640, height: 480
+        });
+        cam.start();
+
+        // --- ANIMATION LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+            const posAttr = geometry.attributes.position;
+            const sizeAttr = geometry.attributes.size;
+
+            particles.rotation.y += 0.003;
+
+            for (let i = 0; i < particleCount; i++) {
+                // Morph towards the shape (Smoother Lerp)
+                posAttr.array[i*3] += (currentTarget[i*3] * expansionFactor - posAttr.array[i*3]) * lerpSpeed;
+                posAttr.array[i*3+1] += (currentTarget[i*3+1] * expansionFactor - posAttr.array[i*3+1]) * lerpSpeed;
+                posAttr.array[i*3+2] += (currentTarget[i*3+2] * expansionFactor - posAttr.array[i*3+2]) * lerpSpeed;
+                
+                // Pulsate Size (Gives the gas that living feel)
+                sizeAttr.array[i] += Math.sin(Date.now() * 0.001 + i * 0.01) * 0.01;
+            }
+            posAttr.needsUpdate = true;
+            sizeAttr.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
